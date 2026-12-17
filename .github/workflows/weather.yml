@@ -1,0 +1,80 @@
+# Weather feed: every hour, fetch Open-Meteo for cities.json, VALIDATE, then publish weather.json on GitHub Pages.
+# Repo settings needed (owner_steps.md): Settings > Pages > Source = "GitHub Actions";
+#   Settings > Actions > General > Workflow permissions = "Read and write permissions".
+# No secrets, no API key.
+#
+# Feed URL (baked into the world): https://<owner>.github.io/<repo>/v3/weather.json. A schema change = a new /vN/ path.
+# Safety: if the fetch or any validation check fails, the job stops with a red X BEFORE "deploy", so the last good
+# weather.json stays online and GitHub emails the owner about the failed run.
+#
+# 60-day rule: GitHub pauses scheduled workflows in public repos after 60 days without repository activity.
+# Every successful run force-pushes ONE commit to a separate branch called "data" (holding the published weather.json).
+# Force-push replaces the old commit, so that branch always has exactly one commit and the repo does not grow.
+# The weekly API call at the end is a second safety net.
+name: weather
+
+on:
+  schedule:
+    - cron: "17 * * * *"     # minute 17 of every hour (UTC), away from the congested top of the hour
+  workflow_dispatch: {}      # the "Run workflow" button
+  push:
+    branches: [main]
+    paths: [cities.json, build_weather.py, .github/workflows/weather.yml]
+
+permissions:
+  contents: write    # push the one-commit "data" branch
+  pages: write       # publish to GitHub Pages
+  id-token: write    # required by deploy-pages
+  actions: write     # weekly keepalive call
+
+concurrency:
+  group: weather-pages
+  cancel-in-progress: false
+
+jobs:
+  build-deploy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      # action versions = GitHub's official "Static HTML" Pages starter workflow (checked Dec 2026)
+      - uses: actions/checkout@v4
+
+      - name: Fetch Open-Meteo, validate, build site/v3/weather.json (versioned path)
+        run: python3 build_weather.py cities.json site
+
+      - name: Validate the built file again (what players will download)
+        run: python3 build_weather.py --check site/v3/weather.json cities.json
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+      - id: deploy
+        uses: actions/deploy-pages@v5
+
+      - name: Keep the repo active (one-commit "data" branch, replaced each run)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cd site
+          git init -q -b data
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "weather $(date -u +%Y-%m-%dT%H:%MZ)"
+          git push -q --force "https://x-access-token:${GH_TOKEN}@github.com/${{ github.repository }}.git" data
+          echo "data branch updated"
+
+      - name: Keepalive (weekly, safety net)
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "$(date -u +%u%H)" = "100" ]; then
+            gh api -X PUT "repos/${{ github.repository }}/actions/workflows/weather.yml/enable" && echo "keepalive sent"
+          fi
