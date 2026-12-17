@@ -15,7 +15,7 @@ name: weather
 
 on:
   schedule:
-    - cron: "17 * * * *"     # minute 17 of every hour (UTC), away from the congested top of the hour
+    - cron: "17 * * * *"     # minute 17 of every hour (UTC), off the busy top of the hour
   workflow_dispatch: {}      # the "Run workflow" button
   push:
     branches: [main]
